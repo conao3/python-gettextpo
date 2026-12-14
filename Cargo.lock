@@ -65,7 +65,7 @@ dependencies = [
 [[package]]
 name = "gettextpo"
 version = "0.1.0"
-source = "git+https://github.com/conao3/rust-gettextpo#7fa9f63162e97622383a4191c3212e297d101641"
+source = "git+https://github.com/conao3/rust-gettextpo#5e1cb5511888b7a8c679e1853e51218455e1b253"
 dependencies = [
  "bindgen",
  "libc",

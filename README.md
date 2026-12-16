@@ -18,14 +18,14 @@ pip install gettextpo
 
 ### Build from source
 
-This package requires the gettext development libraries and Rust toolchain.
+This package requires the gettext development libraries, libclang and a Rust toolchain.
 
 ```bash
 # Install dependencies (Debian/Ubuntu)
-apt-get install libgettextpo-dev
+apt-get install libgettextpo-dev libclang-dev
 
 # Install dependencies (macOS)
-brew install gettext
+brew install gettext llvm
 
 # Build and install
 pip install maturin
@@ -35,28 +35,24 @@ maturin develop
 ## Quick Start
 
 ```python
+from gettextpo import gettextpo as native
 from gettextpo.lib import PoFile, PoHeader
 
-# Read an existing PO file
-po = PoFile.read("messages.po")
+# For a catalog on disk, use PoFile.read("messages.po") or pass a pathlib.Path.
+# Otherwise, load UTF-8 catalog text.
+po = PoFile.load('msgid "Hello"\nmsgstr "Bonjour"\n')
 
-# Or load from a string
-po = PoFile.load("""
-msgid "Hello"
-msgstr "Bonjour"
-""")
+message = po.find_message("Hello")
+if message is not None:
+    print(native.po_message_msgstr(message))  # Bonjour
 
-# Access domains and headers
 for domain in po.domains():
-    header = po.domain_header(domain)
-    po_header = PoHeader(header)
-    print(f"Content-Type: {po_header['Content-Type']}")
-
-# Iterate over messages
-for domain in po.domains():
+    raw_header = po.domain_header(domain)
+    if raw_header is not None:
+        header = PoHeader(raw_header)
+        print(header["Content-Type"])
     for message in po.messages(domain):
-        # Access message properties via the low-level API
-        pass
+        print(native.po_message_msgid(message))
 ```
 
 ## Features
@@ -78,20 +74,36 @@ for domain in po.domains():
 - `PoFile.read(filename)` - Read a PO file from disk
 - `PoFile.load(contents)` - Load a PO file from a string
 - `po.domains()` - List all domains in the file
-- `po.domain_header(domain)` - Get the header for a domain
-- `po.messages(domain)` - Iterate over messages in a domain
+- `po.domain_header(domain=None)` - Get a domain's header, or `None` if it is absent
+- `po.messages(domain=None)` - Iterate over messages in the default or named domain
+- `po.find_message(msgid, *, context=None, domain=None, include_obsolete=False)` - Find the first exact ID and context match, or return `None`. Omitting context matches only entries without a context; obsolete entries are skipped by default. The returned message can be read or edited using the low-level functions.
 
 ### PoHeader
 
 - `PoHeader(header)` - Create a header wrapper
-- `header[field]` - Get a header field value
+- `header[field]` - Get a header field value; missing fields raise `KeyError`
 - `header[field] = value` - Set a header field value
 - `header.render()` - Get the header as a string
+
+### Low-level API
+
+Import `gettextpo.gettextpo` for native functions. Use
+`po_message_get_range(message)` to read the inclusive numeric bounds as a
+`(min, max)` tuple, or `None` if there is no range. Use
+`po_message_set_range(message, -1, -1)` to clear a range. Optional metadata
+such as message context, previous IDs, unavailable plural forms and file
+positions returns `None` when absent.
 
 ## Requirements
 
 - Python 3.12 or later
 - libgettextpo (gettext development library)
+
+## Tests
+
+After installing the extension with `maturin develop`, run the tests with
+`python -m unittest discover -v`. The tests use local synthetic catalogs and
+do not require network access.
 
 ## Release
 

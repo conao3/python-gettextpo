@@ -76,6 +76,7 @@ name = "gettextpo_"
 version = "0.1.2"
 dependencies = [
  "gettextpo",
+ "libc",
  "pyo3",
 ]
 

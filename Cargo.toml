@@ -10,4 +10,5 @@ crate-type = ["cdylib"]
 
 [dependencies]
 gettextpo = { version = "0.1.0", git = "https://github.com/conao3/rust-gettextpo" }
+libc = "0.2"
 pyo3 = "0.30.1"

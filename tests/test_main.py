@@ -1,13 +1,15 @@
+import os
+import subprocess
+import sys
+import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 from unittest.mock import patch
 
 from gettextpo import gettextpo as native
 from gettextpo.lib import PoFile, PoHeader, sum_as_string
 
-
-CATALOG = r'''msgid ""
+CATALOG = r"""msgid ""
 msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Language: fr\n"
@@ -29,7 +31,7 @@ msgstr[1] "Plusieurs éléments"
 
 #~ msgid "Archived"
 #~ msgstr "Archivé"
-'''
+"""
 
 
 class PoFileTests(unittest.TestCase):
@@ -41,9 +43,11 @@ class PoFileTests(unittest.TestCase):
 
     def test_iteration_exhausts_and_closes_once(self):
         po = PoFile.load(CATALOG)
-        domain, = po.domains()
+        (domain,) = po.domains()
         original_free = native.po_message_iterator_free
-        with patch.object(native, "po_message_iterator_free", wraps=original_free) as free:
+        with patch.object(
+            native, "po_message_iterator_free", wraps=original_free
+        ) as free:
             messages = po.messages(domain=domain)
             self.assertEqual(
                 [native.po_message_msgid(message) for message in messages],
@@ -121,7 +125,9 @@ class PoFileTests(unittest.TestCase):
         plural = po.find_message("One item")
         self.assertEqual(native.po_message_msgid_plural(plural), "Many items")
         self.assertEqual(native.po_message_msgstr_plural(plural, 0), "Un élément")
-        self.assertEqual(native.po_message_msgstr_plural(plural, 1), "Plusieurs éléments")
+        self.assertEqual(
+            native.po_message_msgstr_plural(plural, 1), "Plusieurs éléments"
+        )
         self.assertIsNone(native.po_message_msgstr_plural(plural, 2))
         self.assertIsNone(native.po_message_msgstr_plural(plural, -1))
 
@@ -166,7 +172,9 @@ class PoFileTests(unittest.TestCase):
         iterator = native.po_message_iterator(file)
         header = native.po_message_create()
         native.po_message_set_msgid(header, "")
-        native.po_message_set_msgstr(header, "Content-Type: text/plain; charset=UTF-8\n")
+        native.po_message_set_msgstr(
+            header, "Content-Type: text/plain; charset=UTF-8\n"
+        )
         native.po_message_insert(iterator, header)
         message = native.po_message_create()
         native.po_message_set_msgid(message, "Toast")
@@ -188,3 +196,188 @@ class PoFileTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "NUL"):
             native.po_message_set_msgstr(message, "A\0B")
         self.assertEqual(native.po_message_msgstr(message), "Ouvrir")
+
+
+class FileErrorTests(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+
+    def test_write_round_trip_accepts_path_like(self):
+        path = self.directory / "catalog.po"
+        path.write_text("stale contents that are longer than the catalog" * 100)
+        PoFile.load(CATALOG).write(path)
+        reloaded = PoFile.read(path)
+        self.assertEqual(
+            native.po_message_msgstr(reloaded.find_message("Open")), "Ouvrir"
+        )
+        self.assertNotIn("stale", path.read_text(encoding="utf-8"))
+
+    def test_large_catalog_round_trip(self):
+        entries = [f'msgid "id {i}"\nmsgstr "{"x" * 60}"\n' for i in range(5000)]
+        path = self.directory / "large.po"
+        PoFile.load("\n".join(entries)).write(path)
+        self.assertEqual(path.read_text(encoding="utf-8"), "\n".join(entries))
+
+    def test_unwritable_destinations_raise(self):
+        po = PoFile.load(CATALOG)
+        missing = self.directory / "missing" / "catalog.po"
+        with self.assertRaises(FileNotFoundError) as caught:
+            po.write(missing)
+        self.assertEqual(caught.exception.filename, str(missing))
+        with self.assertRaises(IsADirectoryError):
+            po.write(self.directory)
+
+    @unittest.skipUnless(Path("/dev/full").exists(), "requires /dev/full")
+    def test_full_device_raises(self):
+        with self.assertRaisesRegex(OSError, "No space left"):
+            PoFile.load(CATALOG).write("/dev/full")
+
+    def test_write_with_exhausted_descriptors_raises_and_keeps_destination(self):
+        path = self.directory / "catalog.po"
+        script = """
+import resource, sys
+from gettextpo.lib import PoFile
+po = PoFile.load('msgid "Hello"\\nmsgstr "Bonjour"\\n')
+first_free = open("/dev/null").fileno()
+_, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+for available in range(8):
+    resource.setrlimit(resource.RLIMIT_NOFILE, (first_free + available, hard))
+    with open(0, closefd=False):
+        pass
+    try:
+        po.write(sys.argv[1])
+    except OSError as error:
+        assert "Too many open files" in str(error), error
+        failures = available + 1
+    else:
+        break
+else:
+    sys.exit("never succeeded")
+assert failures >= 3, failures
+"""
+        subprocess.run(
+            [sys.executable, "-c", script, str(path)], check=True, timeout=60
+        )
+        self.assertIn("Bonjour", path.read_text(encoding="utf-8"))
+
+    def test_stdout_stays_open(self):
+        script = """
+from gettextpo.lib import PoFile
+po = PoFile.load('msgid "Hello"\\nmsgstr "Bonjour"\\n')
+po.write("-")
+po.write("/dev/stdout")
+print("done")
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", script],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(result.stdout.count("Bonjour"), 2)
+        self.assertTrue(result.stdout.endswith("done\n"))
+
+    def test_read_errors_have_errno_and_filename(self):
+        missing = self.directory / "missing.po"
+        with self.assertRaises(FileNotFoundError) as caught:
+            PoFile.read(missing)
+        self.assertEqual(caught.exception.filename, str(missing))
+        with self.assertRaises(IsADirectoryError):
+            PoFile.read(self.directory)
+        with self.assertRaisesRegex(ValueError, "NUL"):
+            PoFile.read("bad\0name.po")
+        with self.assertRaisesRegex(ValueError, "NUL"):
+            PoFile.create().write("bad\0name.po")
+
+    @unittest.skipUnless(sys.platform == "linux", "requires byte file names")
+    def test_undecodable_file_name(self):
+        path = self.directory / os.fsdecode(b"\xff.po")
+        PoFile.load(CATALOG).write(path)
+        self.assertIsNotNone(PoFile.read(path).find_message("Open"))
+
+    def test_closed_file_cannot_be_written(self):
+        file = native.po_file_create()
+        native.po_file_free(file)
+        path = self.directory / "catalog.po"
+        with self.assertRaisesRegex(ValueError, "closed"):
+            native.po_file_write(file, path)
+        self.assertFalse(path.exists())
+
+    def test_diagnostics_include_location(self):
+        path = self.directory / "broken.po"
+        path.write_text('msgid "a"\nmsgstr "b"\n\ngarbage\n')
+        script = (
+            "import sys; from gettextpo.lib import PoFile; PoFile.read(sys.argv[1])"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", script, str(path)],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertIn(f"gettextpo: {path}:4", result.stderr)
+
+
+class ValidationTests(unittest.TestCase):
+    def test_message_without_id_is_rejected(self):
+        po = PoFile.load(CATALOG)
+        message = native.po_message_create()
+        iterator = native.po_message_iterator(po._po_file)
+        with self.assertRaisesRegex(ValueError, "no msgid"):
+            native.po_message_insert(iterator, message)
+        with self.assertRaisesRegex(ValueError, "no msgid"):
+            native.po_message_check_all(message, iterator)
+        with self.assertRaisesRegex(ValueError, "no msgid"):
+            native.po_message_check_format(message)
+        native.po_message_set_msgid(message, "New")
+        native.po_message_insert(iterator, message)
+        self.assertIsNotNone(po.find_message("New"))
+
+    def test_new_domain_names_are_validated(self):
+        for name in ["a\nb", 'a"b', "a\\b"]:
+            with self.subTest(name=name):
+                file = native.po_file_create()
+                message = native.po_message_create()
+                native.po_message_set_msgid(message, "Open")
+                domains = native.po_file_domains(file)
+                iterator = native.po_message_iterator(file, name)
+                with self.assertRaisesRegex(ValueError, "domain names"):
+                    native.po_message_insert(iterator, message)
+                self.assertEqual(native.po_file_domains(file), domains)
+                native.po_message_insert(native.po_message_iterator(file), message)
+
+    def test_header_fields_cannot_inject_lines(self):
+        header = PoHeader("Language: fr\n")
+        for field, value in [
+            ("Language", "fr\nX-Other: 1"),
+            ("X\nY", "1"),
+            ("X: Y", "1"),
+            ("", "1"),
+        ]:
+            with (
+                self.subTest(field=field, value=value),
+                self.assertRaisesRegex(ValueError, "header field"),
+            ):
+                header[field] = value
+        self.assertEqual(header.render(), "Language: fr\n")
+
+    def test_optional_metadata_can_be_cleared(self):
+        message = native.po_message_create()
+        for name in [
+            "msgctxt",
+            "msgid_plural",
+            "prev_msgctxt",
+            "prev_msgid",
+            "prev_msgid_plural",
+        ]:
+            with self.subTest(name=name):
+                getter = getattr(native, f"po_message_{name}")
+                setter = getattr(native, f"po_message_set_{name}")
+                setter(message, "value")
+                self.assertEqual(getter(message), "value")
+                setter(message, None)
+                self.assertIsNone(getter(message))

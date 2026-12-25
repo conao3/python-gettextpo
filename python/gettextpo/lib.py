@@ -1,12 +1,14 @@
 from __future__ import annotations
 
-from os import PathLike, fspath
+from collections.abc import Generator
+from os import PathLike
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Generator
 
 from . import gettextpo
-from .gettextpo import sum_as_string as sum_as_string
+from .gettextpo import sum_as_string
+
+__all__ = ["PoFile", "PoHeader", "sum_as_string"]
 
 
 class PoFile:
@@ -19,14 +21,17 @@ class PoFile:
 
     @classmethod
     def read(cls, filename: str | PathLike[str]) -> PoFile:
-        return cls(gettextpo.po_file_read(fspath(filename)))
+        return cls(gettextpo.po_file_read(filename))
 
     @classmethod
     def load(cls, contents: str) -> PoFile:
         with TemporaryDirectory() as directory:
             path = Path(directory) / "messages.po"
             path.write_bytes(contents.encode("utf-8"))
-            return cls.read(str(path))
+            return cls.read(path)
+
+    def write(self, filename: str | PathLike[str]) -> None:
+        gettextpo.po_file_write(self._po_file, filename)
 
     def domains(self) -> list[str]:
         return gettextpo.po_file_domains(self._po_file)

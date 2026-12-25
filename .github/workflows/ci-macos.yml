@@ -15,12 +15,15 @@ concurrency:
 jobs:
   macos:
     runs-on: macos-latest
+    timeout-minutes: 45
     strategy:
       matrix:
         target: [x86_64, aarch64]
         python: ['3.12', '3.15']
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: ${{ matrix.python }}
@@ -35,6 +38,11 @@ jobs:
           target: ${{ matrix.target }}
           args: --release --out dist --find-interpreter
           sccache: 'true'
+      - name: Test the wheel
+        if: matrix.target == 'aarch64'
+        run: |
+          python -m pip install --no-index --find-links dist gettextpo
+          python -m unittest discover -v
       - name: Upload wheels
         uses: actions/upload-artifact@v7.0.2
         with:

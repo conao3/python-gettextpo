@@ -1,10 +1,16 @@
 use std::{
     cell::{RefCell, RefMut},
     ffi::{CStr, CString},
-    io::{self, Write},
-    os::{self, raw::c_char},
+    fs::{File, OpenOptions},
+    io::{self, Read, Write},
+    os::{
+        fd::AsRawFd,
+        raw::{c_char, c_int},
+    },
+    path::{Path, PathBuf},
     ptr,
     rc::Rc,
+    thread,
 };
 
 use pyo3::{
@@ -16,6 +22,26 @@ fn c_string(value: &str) -> PyResult<CString> {
     CString::new(value).map_err(|_| PyValueError::new_err("gettext strings cannot contain NUL"))
 }
 
+fn c_path(path: &Path) -> PyResult<CString> {
+    CString::new(path.as_os_str().as_encoded_bytes())
+        .map_err(|_| PyValueError::new_err("file names cannot contain NUL"))
+}
+
+// OSError selects the matching subclass, such as FileNotFoundError, from errno.
+fn os_error(py: Python<'_>, error: io::Error, path: &Path) -> PyErr {
+    let Some(errno) = error.raw_os_error() else {
+        return PyOSError::new_err(format!("{error}: {}", path.display()));
+    };
+    let description = py
+        .import("os")
+        .and_then(|os| os.call_method1("strerror", (errno,)))
+        .and_then(|description| description.extract::<String>());
+    match description {
+        Ok(description) => PyOSError::new_err((errno, description, path.as_os_str().to_owned())),
+        Err(error) => error,
+    }
+}
+
 // The caller must keep the pointed-to C string alive while it is copied.
 unsafe fn optional_string(value: *const c_char) -> PyResult<Option<String>> {
     if value.is_null() {
@@ -25,6 +51,10 @@ unsafe fn optional_string(value: *const c_char) -> PyResult<Option<String>> {
         .to_str()
         .map(|value| Some(value.to_owned()))
         .map_err(|_| PyValueError::new_err("gettext returned a string that is not UTF-8"))
+}
+
+fn optional_pointer(value: &Option<CString>) -> *const c_char {
+    value.as_ref().map_or(ptr::null(), |value| value.as_ptr())
 }
 
 unsafe fn required_string(value: *const c_char) -> PyResult<String> {
@@ -39,43 +69,84 @@ unsafe fn owned_string(value: *mut c_char) -> PyResult<Option<String>> {
     result
 }
 
-unsafe fn log_diagnostic(message: *const c_char) {
-    if !message.is_null() {
-        let message = unsafe { CStr::from_ptr(message) }.to_string_lossy();
-        let _ = writeln!(io::stderr().lock(), "gettextpo: {message}");
+thread_local! {
+    static FATAL_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Runs a libgettextpo call and returns its first fatal diagnostic as an error.
+fn catch_fatal<T>(call: impl FnOnce() -> T) -> Result<T, String> {
+    FATAL_ERROR.take();
+    let result = call();
+    FATAL_ERROR.take().map_or(Ok(result), Err)
+}
+
+unsafe fn log_diagnostic(
+    severity: c_int,
+    filename: *const c_char,
+    line: usize,
+    column: usize,
+    message: *const c_char,
+) {
+    if message.is_null() {
+        return;
     }
+    let message = unsafe { CStr::from_ptr(message) }.to_string_lossy();
+    if severity == gettextpo::PO_SEVERITY_FATAL_ERROR as c_int {
+        FATAL_ERROR.with_borrow_mut(|fatal| {
+            fatal.get_or_insert_with(|| message.trim_end().to_owned());
+        });
+    }
+    let mut location = String::new();
+    if !filename.is_null() {
+        location = unsafe { CStr::from_ptr(filename) }
+            .to_string_lossy()
+            .into_owned();
+        // (size_t)(-1) marks an unknown line or column.
+        if line != usize::MAX {
+            location += &format!(":{line}");
+            if column != usize::MAX {
+                location += &format!(":{column}");
+            }
+        }
+        location += ": ";
+    }
+    let _ = writeln!(
+        io::stderr().lock(),
+        "gettextpo: {location}{}",
+        message.trim_end()
+    );
 }
 
 unsafe extern "C" fn my_xerror_handler(
-    _severity: os::raw::c_int,
+    severity: c_int,
     _message: gettextpo::po_message_t,
-    _filename: *const os::raw::c_char,
-    _lineno: usize,
-    _column: usize,
-    _multiline_p: os::raw::c_int,
-    message_text: *const os::raw::c_char,
+    filename: *const c_char,
+    lineno: usize,
+    column: usize,
+    _multiline_p: c_int,
+    message_text: *const c_char,
 ) {
-    unsafe { log_diagnostic(message_text) };
+    unsafe { log_diagnostic(severity, filename, lineno, column, message_text) };
 }
 
 unsafe extern "C" fn my_error_handler(
-    _severity: os::raw::c_int,
+    severity: c_int,
     _message1: gettextpo::po_message_t,
-    _filename1: *const os::raw::c_char,
-    _lineno1: usize,
-    _column1: usize,
-    _multiline_p1: os::raw::c_int,
-    message_text1: *const os::raw::c_char,
+    filename1: *const c_char,
+    lineno1: usize,
+    column1: usize,
+    _multiline_p1: c_int,
+    message_text1: *const c_char,
     _message2: gettextpo::po_message_t,
-    _filename2: *const os::raw::c_char,
-    _lineno2: usize,
-    _column2: usize,
-    _multiline_p2: os::raw::c_int,
-    message_text2: *const os::raw::c_char,
+    filename2: *const c_char,
+    lineno2: usize,
+    column2: usize,
+    _multiline_p2: c_int,
+    message_text2: *const c_char,
 ) {
     unsafe {
-        log_diagnostic(message_text1);
-        log_diagnostic(message_text2);
+        log_diagnostic(severity, filename1, lineno1, column1, message_text1);
+        log_diagnostic(severity, filename2, lineno2, column2, message_text2);
     }
 }
 
@@ -151,6 +222,16 @@ impl PoFile {
 #[pyclass(unsendable, module = "gettextpo.gettextpo")]
 struct PoMessage(gettextpo::po_message_t, Option<Rc<FileHandle>>);
 
+impl PoMessage {
+    // libgettextpo dereferences the ID when it inserts, checks or writes a message.
+    fn require_msgid(&self) -> PyResult<()> {
+        if unsafe { gettextpo::po_message_msgid(self.0) }.is_null() {
+            return Err(PyValueError::new_err("message has no msgid"));
+        }
+        Ok(())
+    }
+}
+
 struct IteratorHandle {
     raw: gettextpo::po_message_iterator_t,
     owner: Rc<FileHandle>,
@@ -198,22 +279,69 @@ fn po_file_create() -> PoFile {
 }
 
 #[pyfunction]
-fn po_file_read_v3(filename: &str) -> PyResult<PoFile> {
-    let c_filename = c_string(filename)?;
-    let file = unsafe { gettextpo::po_file_read_v3(c_filename.as_ptr(), &XERROR_HANDLER) };
-    if file.is_null() {
-        return Err(PyOSError::new_err(format!(
-            "Could not read PO file: {filename}"
-        )));
+fn po_file_read_v3(py: Python<'_>, filename: PathBuf) -> PyResult<PoFile> {
+    let c_filename = c_path(&filename)?;
+    // fopen accepts directories for reading.
+    if filename != Path::new("-") && filename.is_dir() {
+        let error = io::Error::from_raw_os_error(libc::EISDIR);
+        return Err(os_error(py, error, &filename));
     }
-    Ok(PoFile(Some(FileHandle::new(file))))
+    let result = catch_fatal(|| {
+        let file = unsafe { gettextpo::po_file_read_v3(c_filename.as_ptr(), &XERROR_HANDLER) };
+        if file.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(FileHandle::new(file))
+    });
+    let file = result
+        .map_err(PyOSError::new_err)?
+        .map_err(|error| os_error(py, error, &filename))?;
+    Ok(PoFile(Some(file)))
+}
+
+/// Renders a catalog through a pipe.
+///
+/// libgettextpo crashes if it cannot open its output file and does not report
+/// every failed write, so it never opens the destination itself.
+fn render(file: &FileHandle) -> io::Result<Result<Vec<u8>, String>> {
+    let (mut reader, writer) = io::pipe()?;
+    let path = format!("/dev/fd/{}", writer.as_raw_fd());
+    // Prove that the path opens and that two more descriptors are available:
+    // libgettextpo opens the path and duplicates the descriptor.
+    let probe = OpenOptions::new().write(true).open(&path)?;
+    let duplicate = probe.try_clone()?;
+    let contents = thread::Builder::new().spawn(move || {
+        let mut contents = Vec::new();
+        reader.read_to_end(&mut contents).map(|_| contents)
+    })?;
+    drop((probe, duplicate));
+
+    let path = CString::new(path)?;
+    let result = catch_fatal(|| unsafe {
+        gettextpo::po_file_write_v2(file.raw, path.as_ptr(), &XERROR_HANDLER);
+    });
+    drop(writer);
+    let contents = contents
+        .join()
+        .map_err(|_| io::Error::other("could not collect the rendered catalog"))??;
+    Ok(result.map(|()| contents))
+}
+
+fn write_contents(path: &Path, contents: &[u8]) -> io::Result<()> {
+    if path == Path::new("-") || path == Path::new("/dev/stdout") {
+        let mut stdout = io::stdout().lock();
+        stdout.write_all(contents)?;
+        return stdout.flush();
+    }
+    File::create(path)?.write_all(contents)
 }
 
 #[pyfunction]
-fn po_file_write_v2(file: &PoFile, filename: &str) -> PyResult<()> {
-    let filename = c_string(filename)?;
-    unsafe { gettextpo::po_file_write_v2(file.owner()?.raw, filename.as_ptr(), &XERROR_HANDLER) };
-    Ok(())
+fn po_file_write_v2(py: Python<'_>, file: &PoFile, filename: PathBuf) -> PyResult<()> {
+    let owner = file.owner()?;
+    c_path(&filename)?;
+    let contents = render(owner)?.map_err(PyOSError::new_err)?;
+    write_contents(&filename, &contents).map_err(|error| os_error(py, error, &filename))
 }
 
 #[pyfunction]
@@ -230,10 +358,12 @@ fn po_file_domains(file: &PoFile) -> PyResult<Vec<String>> {
 #[pyo3(signature = (file, domain=None))]
 fn po_file_domain_header(file: &PoFile, domain: Option<&str>) -> PyResult<Option<String>> {
     let domain = domain.map(c_string).transpose()?;
-    let domain = domain
-        .as_ref()
-        .map_or(ptr::null(), |domain| domain.as_ptr());
-    unsafe { optional_string(gettextpo::po_file_domain_header(file.owner()?.raw, domain)) }
+    unsafe {
+        optional_string(gettextpo::po_file_domain_header(
+            file.owner()?.raw,
+            optional_pointer(&domain),
+        ))
+    }
 }
 
 #[pyfunction]
@@ -245,6 +375,16 @@ fn po_header_field(header: &str, field: &str) -> PyResult<Option<String>> {
 
 #[pyfunction]
 fn po_header_set_field(header: &str, field: &str, value: &str) -> PyResult<String> {
+    if field.is_empty() || field.contains([':', '\n']) {
+        return Err(PyValueError::new_err(
+            "header field names must be non-empty and cannot contain a colon or newline",
+        ));
+    }
+    if value.contains('\n') {
+        return Err(PyValueError::new_err(
+            "header field values cannot contain a newline",
+        ));
+    }
     let header = c_string(header)?;
     let field = c_string(field)?;
     let value = c_string(value)?;
@@ -263,12 +403,7 @@ fn po_header_set_field(header: &str, field: &str, value: &str) -> PyResult<Strin
 fn po_message_iterator(file: &PoFile, domain: Option<&str>) -> PyResult<PoMessageIterator> {
     let owner = file.owner()?.clone();
     let name = domain.map(c_string).transpose()?;
-    let raw = unsafe {
-        gettextpo::po_message_iterator(
-            owner.raw,
-            name.as_ref().map_or(ptr::null(), |name| name.as_ptr()),
-        )
-    };
+    let raw = unsafe { gettextpo::po_message_iterator(owner.raw, optional_pointer(&name)) };
     Ok(PoMessageIterator(Some(IteratorHandle {
         raw,
         owner,
@@ -297,9 +432,21 @@ fn po_message_insert(iterator: &mut PoMessageIterator, message: &mut PoMessage) 
             "message already belongs to a PO file",
         ));
     }
+    message.require_msgid()?;
     let mut domains = handle.owner.domains()?;
+    let creates_domain = !domains.contains(&handle.domain);
+    // libgettextpo writes domain names without escaping them.
+    if creates_domain
+        && handle
+            .domain
+            .contains(|c: char| c.is_control() || c == '"' || c == '\\')
+    {
+        return Err(PyValueError::new_err(
+            "domain names cannot contain quotes, backslashes or control characters",
+        ));
+    }
     unsafe { gettextpo::po_message_insert(handle.raw, message.0) };
-    if !domains.contains(&handle.domain) {
+    if creates_domain {
         domains.push(handle.domain.clone());
         handle.created_domain = true;
     }
@@ -321,10 +468,10 @@ fn po_message_msgctxt(message: &PoMessage) -> PyResult<Option<String>> {
 }
 
 #[pyfunction]
-fn po_message_set_msgctxt(message: &PoMessage, msgctxt: &str) -> PyResult<()> {
+fn po_message_set_msgctxt(message: &PoMessage, msgctxt: Option<&str>) -> PyResult<()> {
     unsafe {
-        let msgctxt = c_string(msgctxt)?;
-        gettextpo::po_message_set_msgctxt(message.0, msgctxt.as_ptr());
+        let msgctxt = msgctxt.map(c_string).transpose()?;
+        gettextpo::po_message_set_msgctxt(message.0, optional_pointer(&msgctxt));
     }
     Ok(())
 }
@@ -355,10 +502,10 @@ fn po_message_msgid_plural(message: &PoMessage) -> PyResult<Option<String>> {
 }
 
 #[pyfunction]
-fn po_message_set_msgid_plural(message: &PoMessage, msgid_plural: &str) -> PyResult<()> {
+fn po_message_set_msgid_plural(message: &PoMessage, msgid_plural: Option<&str>) -> PyResult<()> {
     unsafe {
-        let msgid_plural = c_string(msgid_plural)?;
-        gettextpo::po_message_set_msgid_plural(message.0, msgid_plural.as_ptr());
+        let msgid_plural = msgid_plural.map(c_string).transpose()?;
+        gettextpo::po_message_set_msgid_plural(message.0, optional_pointer(&msgid_plural));
     }
     Ok(())
 }
@@ -485,10 +632,10 @@ fn po_message_prev_msgctxt(message: &PoMessage) -> PyResult<Option<String>> {
 }
 
 #[pyfunction]
-fn po_message_set_prev_msgctxt(message: &PoMessage, prev_msgctxt: &str) -> PyResult<()> {
+fn po_message_set_prev_msgctxt(message: &PoMessage, prev_msgctxt: Option<&str>) -> PyResult<()> {
     unsafe {
-        let prev_msgctxt = c_string(prev_msgctxt)?;
-        gettextpo::po_message_set_prev_msgctxt(message.0, prev_msgctxt.as_ptr());
+        let prev_msgctxt = prev_msgctxt.map(c_string).transpose()?;
+        gettextpo::po_message_set_prev_msgctxt(message.0, optional_pointer(&prev_msgctxt));
     }
     Ok(())
 }
@@ -502,10 +649,10 @@ fn po_message_prev_msgid(message: &PoMessage) -> PyResult<Option<String>> {
 }
 
 #[pyfunction]
-fn po_message_set_prev_msgid(message: &PoMessage, prev_msgid: &str) -> PyResult<()> {
+fn po_message_set_prev_msgid(message: &PoMessage, prev_msgid: Option<&str>) -> PyResult<()> {
     unsafe {
-        let prev_msgid = c_string(prev_msgid)?;
-        gettextpo::po_message_set_prev_msgid(message.0, prev_msgid.as_ptr());
+        let prev_msgid = prev_msgid.map(c_string).transpose()?;
+        gettextpo::po_message_set_prev_msgid(message.0, optional_pointer(&prev_msgid));
     }
     Ok(())
 }
@@ -519,10 +666,16 @@ fn po_message_prev_msgid_plural(message: &PoMessage) -> PyResult<Option<String>>
 }
 
 #[pyfunction]
-fn po_message_set_prev_msgid_plural(message: &PoMessage, prev_msgid_plural: &str) -> PyResult<()> {
+fn po_message_set_prev_msgid_plural(
+    message: &PoMessage,
+    prev_msgid_plural: Option<&str>,
+) -> PyResult<()> {
     unsafe {
-        let prev_msgid_plural = c_string(prev_msgid_plural)?;
-        gettextpo::po_message_set_prev_msgid_plural(message.0, prev_msgid_plural.as_ptr());
+        let prev_msgid_plural = prev_msgid_plural.map(c_string).transpose()?;
+        gettextpo::po_message_set_prev_msgid_plural(
+            message.0,
+            optional_pointer(&prev_msgid_plural),
+        );
     }
     Ok(())
 }
@@ -650,6 +803,7 @@ fn po_file_check_all(file: &PoFile) -> PyResult<()> {
 
 #[pyfunction]
 fn po_message_check_all(message: &PoMessage, iterator: &PoMessageIterator) -> PyResult<()> {
+    message.require_msgid()?;
     unsafe {
         gettextpo::po_message_check_all(message.0, iterator.handle()?.raw, &XERROR_HANDLER);
     }
@@ -658,6 +812,7 @@ fn po_message_check_all(message: &PoMessage, iterator: &PoMessageIterator) -> Py
 
 #[pyfunction]
 fn po_message_check_format_v2(message: &PoMessage) -> PyResult<()> {
+    message.require_msgid()?;
     unsafe {
         gettextpo::po_message_check_format_v2(message.0, &XERROR_HANDLER);
     }
@@ -665,7 +820,9 @@ fn po_message_check_format_v2(message: &PoMessage) -> PyResult<()> {
 }
 
 /// A Python module implemented in Rust.
-#[pymodule]
+// libgettextpo keeps process-wide parser and error handler state, so calls rely
+// on the GIL for mutual exclusion.
+#[pymodule(gil_used = true)]
 #[pyo3(name = "gettextpo")]
 fn gettextpo_(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(sum_as_string, m)?)?;

@@ -53,6 +53,10 @@ for domain in po.domains():
         print(header["Content-Type"])
     for message in po.messages(domain):
         print(native.po_message_msgid(message))
+
+if message is not None:
+    native.po_message_set_msgstr(message, "Salut")
+po.write("messages.po")
 ```
 
 ## Features
@@ -73,6 +77,7 @@ for domain in po.domains():
 - `PoFile.create()` - Create a new empty PO file
 - `PoFile.read(filename)` - Read a PO file from disk
 - `PoFile.load(contents)` - Load a PO file from a string
+- `po.write(filename)` - Write the PO file to disk, or to standard output if `filename` is `"-"`
 - `po.domains()` - List all domains in the file
 - `po.domain_header(domain=None)` - Get a domain's header, or `None` if it is absent
 - `po.messages(domain=None)` - Iterate over messages in the default or named domain
@@ -82,7 +87,7 @@ for domain in po.domains():
 
 - `PoHeader(header)` - Create a header wrapper
 - `header[field]` - Get a header field value; missing fields raise `KeyError`
-- `header[field] = value` - Set a header field value
+- `header[field] = value` - Set a header field value; a field name that is empty or contains a colon or newline, or a value that contains a newline, raises `ValueError`
 - `header.render()` - Get the header as a string
 
 ### Low-level API
@@ -92,7 +97,16 @@ Import `gettextpo.gettextpo` for native functions. Use
 `(min, max)` tuple, or `None` if there is no range. Use
 `po_message_set_range(message, -1, -1)` to clear a range. Optional metadata
 such as message context, previous IDs, unavailable plural forms and file
-positions returns `None` when absent.
+positions returns `None` when absent. Pass `None` to the context, plural ID and
+previous ID setters to clear them. Set a message's ID before inserting or
+checking it.
+
+### Errors and diagnostics
+
+- Files that cannot be read or written raise the matching `OSError` subclass, such as `FileNotFoundError`.
+- Syntax errors and failed checks are printed to standard error with their location. They do not raise, so reading a malformed catalog returns the entries that could be parsed.
+- Strings must be valid UTF-8. Reading a string that is not raises `ValueError`; convert catalogs in other encodings with `msgconv -t UTF-8` first.
+- Use a file, its iterators and its messages only on the thread that created them.
 
 ## Requirements
 
@@ -101,9 +115,15 @@ positions returns `None` when absent.
 
 ## Tests
 
-After installing the extension with `maturin develop`, run the tests with
-`python -m unittest discover -v`. The tests use local synthetic catalogs and
-do not require network access.
+After installing the extension with `maturin develop`, run the checks:
+
+```bash
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+python -m unittest discover -v
+```
+
+The tests use local synthetic catalogs and do not require network access.
 
 ## Release
 

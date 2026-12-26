@@ -375,12 +375,12 @@ fn po_header_field(header: &str, field: &str) -> PyResult<Option<String>> {
 
 #[pyfunction]
 fn po_header_set_field(header: &str, field: &str, value: &str) -> PyResult<String> {
-    if field.is_empty() || field.contains([':', '\n']) {
+    if field.is_empty() || field.contains([':', '\r', '\n']) {
         return Err(PyValueError::new_err(
             "header field names must be non-empty and cannot contain a colon or newline",
         ));
     }
-    if value.contains('\n') {
+    if value.contains(['\r', '\n']) {
         return Err(PyValueError::new_err(
             "header field values cannot contain a newline",
         ));

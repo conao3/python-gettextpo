@@ -353,8 +353,12 @@ class ValidationTests(unittest.TestCase):
     def test_header_fields_cannot_inject_lines(self):
         header = PoHeader("Language: fr\n")
         for field, value in [
+            ("Language", "fr\rX-Other: 1"),
             ("Language", "fr\nX-Other: 1"),
+            ("Language", "fr\r\nX-Other: 1"),
+            ("X\rY", "1"),
             ("X\nY", "1"),
+            ("X\r\nY", "1"),
             ("X: Y", "1"),
             ("", "1"),
         ]:
@@ -364,6 +368,12 @@ class ValidationTests(unittest.TestCase):
             ):
                 header[field] = value
         self.assertEqual(header.render(), "Language: fr\n")
+
+    def test_header_field_preserves_unicode(self):
+        header = PoHeader("Language: fr\n")
+        header["X-Project"] = "Café 日本語"
+        self.assertEqual(header["X-Project"], "Café 日本語")
+        self.assertEqual(header.render(), "Language: fr\nX-Project: Café 日本語\n")
 
     def test_optional_metadata_can_be_cleared(self):
         message = native.po_message_create()

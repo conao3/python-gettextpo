@@ -1,3 +1,4 @@
+import ctypes
 import os
 import subprocess
 import sys
@@ -336,6 +337,39 @@ class ValidationTests(unittest.TestCase):
         native.po_message_set_msgid(message, "New")
         native.po_message_insert(iterator, message)
         self.assertIsNotNone(po.find_message("New"))
+
+    @unittest.skipUnless(
+        sys.platform == "linux" and hasattr(ctypes.CDLL(None), "mallinfo2"),
+        "requires glibc allocation statistics",
+    )
+    def test_discarded_messages_release_native_memory(self):
+        class MallInfo(ctypes.Structure):
+            _fields_ = [
+                (name, ctypes.c_size_t)
+                for name in (
+                    "arena ordblks smblks hblks hblkhd "
+                    "usmblks fsmblks uordblks fordblks keepcost"
+                ).split()
+            ]
+
+        mallinfo2 = ctypes.CDLL(None).mallinfo2
+        mallinfo2.restype = MallInfo
+
+        def discard(count):
+            for _ in range(count):
+                native.po_message_create()
+                message = native.po_message_create()
+                native.po_message_set_msgctxt(message, "context" * 20)
+                native.po_message_set_msgid(message, "Hello")
+                native.po_message_set_msgstr(message, "Bonjour")
+                native.po_message_set_comments(message, "comment")
+                native.po_message_add_filepos(message, "main.c", 1)
+
+        discard(100)
+        before = mallinfo2().uordblks
+        discard(2000)
+        # Leaking even the smallest message would retain over 300 bytes each.
+        self.assertLess(mallinfo2().uordblks - before, 100_000)
 
     def test_new_domain_names_are_validated(self):
         for name in ["a\nb", 'a"b', "a\\b"]:

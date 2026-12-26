@@ -232,6 +232,28 @@ impl PoMessage {
     }
 }
 
+impl Drop for PoMessage {
+    fn drop(&mut self) {
+        if self.1.is_some() {
+            return;
+        }
+        // libgettextpo cannot free a lone message, but freeing a file frees the
+        // messages inserted into it, so give the message to a temporary file.
+        unsafe {
+            if gettextpo::po_message_msgid(self.0).is_null() {
+                gettextpo::po_message_set_msgid(self.0, c"".as_ptr());
+            }
+            // Freeing a file does not free the contexts of its messages.
+            gettextpo::po_message_set_msgctxt(self.0, ptr::null());
+            let file = gettextpo::po_file_create();
+            let iterator = gettextpo::po_message_iterator(file, ptr::null());
+            gettextpo::po_message_insert(iterator, self.0);
+            gettextpo::po_message_iterator_free(iterator);
+            gettextpo::po_file_free(file);
+        }
+    }
+}
+
 struct IteratorHandle {
     raw: gettextpo::po_message_iterator_t,
     owner: Rc<FileHandle>,
@@ -819,7 +841,7 @@ fn po_message_check_format_v2(message: &PoMessage) -> PyResult<()> {
     Ok(())
 }
 
-/// A Python module implemented in Rust.
+/// Python bindings for GNU gettext's PO file library, libgettextpo.
 // libgettextpo keeps process-wide parser and error handler state, so calls rely
 // on the GIL for mutual exclusion.
 #[pymodule(gil_used = true)]

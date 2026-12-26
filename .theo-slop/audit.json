@@ -1,0 +1,54 @@
+{
+  "base": "7778aa7cda1a4ade0ba204f727521e3b08a396aa",
+  "stage": 1,
+  "scope": [
+    "src/lib.rs",
+    "python/gettextpo/__init__.py",
+    "python/gettextpo/gettextpo.pyi",
+    "python/gettextpo/lib.py",
+    "python/gettextpo/py.typed",
+    "tests/__init__.py",
+    "tests/test_main.py"
+  ],
+  "findings": [
+    {
+      "id": 1,
+      "category": "bug",
+      "location": "src/lib.rs:223,458-460",
+      "title": "Uninserted messages retain native allocations",
+      "evidence": "po_message_create returns a fresh native pointer with no file owner. Dropping the Python wrapper before insertion leaves no cleanup path. In three blocks of 50,000 discarded messages, resident bytes rose from 7,675,904 to 25,264,128, 42,864,640 and 60,465,152 despite garbage collection. The file control stabilized at 7,675,904 bytes. Verify ownership separately for unattached messages and file-owned handles before changing cleanup."
+    },
+    {
+      "id": 2,
+      "category": "test gap",
+      "location": "tests/test_main.py:237-263",
+      "title": "Descriptor failures can damage the destination undetected",
+      "evidence": "The path starts absent. Only the successful retry is read, masking any previous truncation. Seed a sentinel and verify it after each failure with the descriptor limit restored. Keep the existing error and success checks."
+    },
+    {
+      "id": 3,
+      "category": "duplication",
+      "location": "src/lib.rs:186-194,770-784",
+      "title": "Two loops copy null-terminated string arrays",
+      "evidence": "Domain enumeration and format enumeration both walk to a null pointer and convert each element with required_string. A shared conversion helper could isolate the unsafe traversal while leaving domain caching separate."
+    },
+    {
+      "id": 4,
+      "category": "boilerplate",
+      "location": "src/lib.rs:822",
+      "title": "Generic module documentation",
+      "evidence": "The module docstring only identifies Python and Rust. Describe the gettext bindings and retain the adjacent process-wide state rationale. The docstring is visible through Python help."
+    },
+    {
+      "id": 5,
+      "category": "redundant wrappers",
+      "location": "src/lib.rs:684-714",
+      "title": "Four flag bindings always return success",
+      "evidence": "The obsolete and fuzzy getters and setters wrap infallible conversions or void calls in PyResult. Plain bool and unit returns could preserve the Python interface. Keep the exported functions and verify argument conversion still raises on invalid inputs."
+    }
+  ],
+  "negative_checks": [
+    "No unconditional passes or fixed sleeps. Subprocess timeouts bound real operations.",
+    "No confirmed dead legacy paths. The versioned aliases, sum_as_string and range presence API have compatibility tests."
+  ]
+}

@@ -1,0 +1,73 @@
+{
+  "base": "7778aa7cda1a4ade0ba204f727521e3b08a396aa",
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "python": "3.12.14",
+  "rust": "1.94.0",
+  "libgettextpo": "0.23.1-2",
+  "build": "maturin develop --release --locked --uv",
+  "command": "python -m unittest discover -v",
+  "timing": "Cloud VM, fresh process per run including startup and captured output",
+  "runs": [
+    {
+      "wall_ns": 531870231,
+      "exit_code": 0,
+      "tests": 26,
+      "skips": 0
+    },
+    {
+      "wall_ns": 521307343,
+      "exit_code": 0,
+      "tests": 26,
+      "skips": 0
+    },
+    {
+      "wall_ns": 633222547,
+      "exit_code": 0,
+      "tests": 26,
+      "skips": 0
+    },
+    {
+      "wall_ns": 939212639,
+      "exit_code": 0,
+      "tests": 26,
+      "skips": 0
+    },
+    {
+      "wall_ns": 660575324,
+      "exit_code": 0,
+      "tests": 26,
+      "skips": 0
+    },
+    {
+      "wall_ns": 496902519,
+      "exit_code": 0,
+      "tests": 26,
+      "skips": 0
+    },
+    {
+      "wall_ns": 853615522,
+      "exit_code": 0,
+      "tests": 26,
+      "skips": 0
+    },
+    {
+      "wall_ns": 487958242,
+      "exit_code": 0,
+      "tests": 26,
+      "skips": 0
+    },
+    {
+      "wall_ns": 592406388,
+      "exit_code": 0,
+      "tests": 26,
+      "skips": 0
+    },
+    {
+      "wall_ns": 501014272,
+      "exit_code": 0,
+      "tests": 26,
+      "skips": 0
+    }
+  ],
+  "observed_flakes": 0
+}
